@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual environment
+env/
+venv/
+.venv/
+
+# VSCode / PyCharm / other IDEs
+.vscode/
+.idea/
+*.swp
+
+# Environment variables and secrets
+.env
+.env.*
+
+# Logs and test output
+*.log
+*.out
+*.tmp
+
+# macOS / Linux / Windows files
+.DS_Store
+Thumbs.db
+
+# Compiled files / packaging
+*.egg-info/
+dist/
+build/
+
+# Redis dump / Mongo dump
+dump.rdb
+*.b*

@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+gunicorn
+motor
+redis
+python-dotenv
+user-agents
