@@ -28,7 +28,7 @@ async def redirect(shortcode: str, request: Request):
     if not url:
         doc = await db["urls"].find_one({"shortcode": shortcode})
         if not doc:
-            raise HTTPException(status_code=404, detail="Shortcode not found")
+            raise HTTPException(status_code=404, detail="Not Found")
         url = doc["url"]
         await redis.set(shortcode, url, ex=60*15)
 
