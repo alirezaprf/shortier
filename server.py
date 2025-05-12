@@ -1,12 +1,17 @@
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from db.mongo import connect_to_mongo, get_db
 from db.redis import connect_to_redis, get_redis
 from user_agents import parse
 from datetime import datetime
 import logging
+import os
 
 app = FastAPI()
+
+# Serve static HTML (like 404.html)
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
 @app.on_event("startup")
@@ -14,6 +19,11 @@ async def startup():
     await connect_to_mongo()
     await connect_to_redis()
     logging.info("🚀 Server started and DB connections ready")
+
+
+@app.get("/")
+async def root():
+    return {"current_time_utc": datetime.utcnow().isoformat()}
 
 
 @app.get("/{shortcode}")
@@ -28,9 +38,9 @@ async def redirect(shortcode: str, request: Request):
     if not url:
         doc = await db["urls"].find_one({"shortcode": shortcode})
         if not doc:
-            raise HTTPException(status_code=404, detail="Not Found")
+            return custom_404()
         url = doc["url"]
-        await redis.set(shortcode, url, ex=60*15)
+        await redis.set(shortcode, url, ex=60 * 15)
 
     # Parse user-agent
     ua = parse(request.headers.get("user-agent", ""))
@@ -56,3 +66,12 @@ async def redirect(shortcode: str, request: Request):
     await db["visits"].insert_one(visit_log)
 
     return RedirectResponse(url=url)
+
+
+# Custom 404 response with static HTML
+def custom_404():
+    file_path = os.path.join("static", "404.html")
+    if os.path.exists(file_path):
+        with open(file_path, "r") as f:
+            return HTMLResponse(content=f.read(), status_code=404)
+    return HTMLResponse(content="<h1>404 Not Found</h1>", status_code=404)
