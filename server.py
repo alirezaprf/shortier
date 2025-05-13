@@ -6,6 +6,7 @@ from db.redis import connect_to_redis, get_redis
 from user_agents import parse
 from datetime import datetime
 import logging
+from urllib.parse import urlparse
 import os
 
 app = FastAPI()
@@ -26,12 +27,24 @@ async def root():
     return {"current_time_utc": datetime.utcnow().isoformat()}
 
 
+
+def is_valid_redirect_url(url: str) -> str:
+    # Ensure HTTPS if scheme missing
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Invalid redirect URL")
+
+    return url
+
 @app.get("/{shortcode}")
 async def redirect(shortcode: str, request: Request):
     redis = get_redis()
     db = get_db()
 
-    # Try Redis first
+    # Try Redis
     url = await redis.get(shortcode)
 
     # Fallback to MongoDB
@@ -41,6 +54,13 @@ async def redirect(shortcode: str, request: Request):
             return custom_404()
         url = doc["url"]
         await redis.set(shortcode, url, ex=60 * 15)
+
+    # Validate and normalize URL
+    try:
+        url = is_valid_redirect_url(url)
+    except HTTPException as e:
+        logging.warning(f"Blocked invalid redirect: {url}")
+        raise e
 
     # Parse user-agent
     ua = parse(request.headers.get("user-agent", ""))
