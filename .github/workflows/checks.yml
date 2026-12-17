@@ -32,10 +32,15 @@ jobs:
           test "$ttl" -gt 0
           test "$ttl" -le 900
           docker compose exec -T mongo mongosh url_shortener --quiet --eval '
-            assert.eq(2, db.visits.countDocuments({}))
-            assert.eq(2, db.visits.countDocuments({shortcode: "abc"}))
-            const fields = Object.keys(db.visits.findOne()).sort()
-            assert.eq(["_id","browser","is_mobile","is_pc","is_tablet","os","shortcode","timestamp"], fields)
+            const visits = db.visits.find().toArray()
+            if (visits.length !== 2) throw Error("Expected two visits")
+            for (const visit of visits) {
+              if (visit.shortcode !== "abc") throw Error("Unexpected shortcode")
+              const keys = Object.keys(visit).sort().join(",")
+              if (keys !== "_id,browser,is_mobile,is_pc,is_tablet,os,shortcode,timestamp")
+                throw Error("Unexpected visit fields")
+            }
+            print("Verified both visit documents")
           '
       - if: failure()
         run: docker compose logs --tail 60
