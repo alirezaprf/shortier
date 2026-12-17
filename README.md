@@ -11,7 +11,7 @@ A self-hosted **FastAPI redirect service** that keeps link previews and browser 
   <img src="docs/icons/pytest.svg" width="19" height="19" alt=""> pytest
 </p>
 
-[Design notes](docs/design.md) · [Request handler](server.py) · [Tests](tests/test_redirect.py) · [CI results](https://github.com/alirezaprf/shortier-redirect/actions/workflows/checks.yml)
+[Design notes](docs/design.md) · [Request handler](server.py) · [Tests](tests/test_redirect.py) · [CI results](https://github.com/alirezaprf/shortier/actions/workflows/checks.yml)
 
 Share a short link in a chat and the preview client may open it before anyone clicks. Shortier makes two decisions for each known code. **Where does it go? Should this request count as a visit?**
 
@@ -83,6 +83,6 @@ The [integration job](.github/workflows/checks.yml) starts a fresh Compose stack
 
 ## History
 
-The [first version](https://github.com/alirezaprf/shortier-redirect/commit/14949917e3ff682af1e3042b978552f088e944ab) dates to **May 12, 2025**. The [October 18, 2025 update](https://github.com/alirezaprf/shortier-redirect/commit/d1531a2773f462b8316744334f24d00deeb035b2) added bot and prefetch detection. This edition preserves all six original commits. The December 2026 changes add the runnable demo, tests, privacy changes and failure handling.
+The [first version](https://github.com/alirezaprf/shortier/commit/14949917e3ff682af1e3042b978552f088e944ab) dates to **May 12, 2025**. The [October 18, 2025 update](https://github.com/alirezaprf/shortier/commit/d1531a2773f462b8316744334f24d00deeb035b2) added bot and prefetch detection. This edition preserves all six original commits. The December 2026 changes add the runnable demo, tests, privacy changes and failure handling.
 
 [MIT license](LICENSE) · [Icon credits](docs/icons/README.md)
