@@ -1,0 +1,43 @@
+name: Checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker compose up --build --wait --wait-timeout 120
+      - name: Check redirects and filtered requests
+        run: python3 tests/smoke.py
+      - name: Verify the cached destination, expiry and visit count
+        run: |
+          test "$(docker compose exec -T redis redis-cli --raw GET abc)" = 'https://example.org/'
+          ttl=$(docker compose exec -T redis redis-cli TTL abc)
+          test "$ttl" -gt 0
+          test "$ttl" -le 900
+          docker compose exec -T mongo mongosh url_shortener --quiet --eval '
+            assert.eq(2, db.visits.countDocuments({}))
+            assert.eq(2, db.visits.countDocuments({shortcode: "abc"}))
+            const fields = Object.keys(db.visits.findOne()).sort()
+            assert.eq(["_id","browser","is_mobile","is_pc","is_tablet","os","shortcode","timestamp"], fields)
+          '
+      - if: failure()
+        run: docker compose logs --tail 60
+      - if: always()
+        run: docker compose down -v

@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!server.py
+!test.py
+!db/
+!db/*.py
+!static/
+!static/404.html
+**/__pycache__
+**/.env*
