@@ -1,20 +1,25 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from db.mongo import connect_to_mongo, get_db
-from db.redis import connect_to_redis, get_redis
+from db.mongo import connect_to_mongo, get_db, close_mongo
+from db.redis import connect_to_redis, get_redis, close_redis
 from user_agents import parse
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
+from pymongo.errors import PyMongoError
+from redis.exceptions import RedisError
 import os
-
 import re
 from typing import Iterable
+from pathlib import Path
 
 # --- Bot detection config ---------------------------------
 # Flip this to False if you prefer to *allow* bots but skip logging.
-BLOCK_BOTS = True
+BLOCK_BOTS = os.getenv("BLOCK_BOTS", "true").lower() not in {"false", "0"}
+CACHE_TTL = 15 * 60
+STATIC = Path(__file__).parent / "static"
 
 # Optional: your own IP allowlist for health checks or synthetic tests
 IP_ALLOWLIST: set[str] = set()  # e.g., {"127.0.0.1"}
@@ -63,7 +68,6 @@ def _suspicious_client(headers: dict) -> bool:
     has_al = "accept-language" in headers
     has_ch = "sec-ch-ua" in headers
     ua = headers.get("user-agent", "")
-    # HEAD or OPTIONS from link expanders are common; keep it simple here.
     return (not has_al and not has_ch) or ua.strip() == ""
 
 
@@ -92,99 +96,105 @@ def is_probable_bot(request: Request, ua) -> bool:
     return False
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        await connect_to_mongo()
+        await connect_to_redis()
+        yield
+    finally:
+        close_mongo()
+        await close_redis()
 
-# Serve static HTML (like 404.html)
-app.mount("/static", StaticFiles(directory="static"), name="static")
 
-
-@app.on_event("startup")
-async def startup():
-    await connect_to_mongo()
-    await connect_to_redis()
-    logging.info("🚀 Server started and DB connections ready")
+app = FastAPI(title="Shortier", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 @app.get("/")
 async def root():
-    return {"current_time_utc": datetime.utcnow().isoformat()}
+    return {"current_time_utc": datetime.now(timezone.utc).isoformat()}
 
 
 def is_valid_redirect_url(url: str) -> str:
-    # Ensure HTTPS if scheme missing
-    if not url.startswith(("http://", "https://")):
+    invalid = HTTPException(status_code=400, detail="Invalid redirect URL")
+    if not isinstance(url, str) or not url or "\\" in url or any(
+        c.isspace() or not c.isprintable() for c in url
+    ):
+        raise invalid
+    if not url.lower().startswith(("http://", "https://")):
         url = "https://" + url
-
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise HTTPException(status_code=400, detail="Invalid redirect URL")
-
+    try:
+        parsed = urlsplit(url)
+        # Reading port also checks its syntax and range.
+        if not parsed.hostname or parsed.username is not None or parsed.port == 0:
+            raise invalid
+        if parsed.netloc.endswith(":") or not parsed.netloc.isascii():
+            raise invalid
+    except ValueError:
+        raise invalid from None
     return url
 
 
-@app.get("/{shortcode}")
-async def redirect(shortcode: str, request: Request):
+async def resolve(shortcode: str):
     redis = get_redis()
-    db = get_db()
-
-    # Try Redis
-    url = await redis.get(shortcode)
-
-    # Fallback to MongoDB
-    if not url:
-        doc = await db["urls"].find_one({"shortcode": shortcode})
-        if not doc:
-            return custom_404()
-        url = doc["url"]
-        await redis.set(shortcode, url, ex=60 * 15)
-
-    # Validate and normalize URL early
     try:
-        url = is_valid_redirect_url(url)
-    except HTTPException as e:
-        logging.warning(f"Blocked invalid redirect: {url}")
-        raise e
+        cached = await redis.get(shortcode)
+    except RedisError:
+        logging.warning("Cache read failed, checking MongoDB")
+    else:
+        if cached is not None:
+            return is_valid_redirect_url(cached)
 
-    # Parse user-agent
+    try:
+        doc = await get_db()["urls"].find_one({"shortcode": shortcode})
+    except PyMongoError:
+        raise HTTPException(status_code=503, detail="Link lookup unavailable") from None
+    if not doc:
+        return None
+
+    url = is_valid_redirect_url(doc.get("url"))
+    try:
+        await redis.set(shortcode, url, ex=CACHE_TTL)
+    except RedisError:
+        logging.warning("Cache fill failed")
+    return url
+
+
+@app.get("/{shortcode}", response_class=RedirectResponse, status_code=307,
+         responses={400: {"description": "Invalid destination"},
+                    404: {"description": "Unknown code or filtered request"},
+                    503: {"description": "Mapping unavailable"}})
+async def redirect(shortcode: str, request: Request):
+    url = await resolve(shortcode)
+    if url is None:
+        return custom_404()
+
     ua = parse(request.headers.get("user-agent", ""))
-
-    # Bot gate
     if is_probable_bot(request, ua):
-        msg = f"Bot blocked: UA={request.headers.get('user-agent','')[:120]}"
-        logging.info(msg)
         if BLOCK_BOTS:
-            # Hide the existence of the shortcode to crawlers
             return custom_404()
-        else:
-            # Allow the redirect but *don’t* log it as a visit
-            return RedirectResponse(url=url)
+        return RedirectResponse(url=url)
 
-    # Log visit (humans only)
+    # Keep useful device categories without collecting raw request data.
     visit_log = {
         "shortcode": shortcode,
-        "timestamp": datetime.utcnow(),
-        "ip": request.client.host if request.client else None,
-        "headers": dict(request.headers),
-        "method": request.method,
-        "path": request.url.path,
+        "timestamp": datetime.now(timezone.utc),
         "browser": ua.browser.family,
-        "browser_version": ua.browser.version_string,
         "os": ua.os.family,
-        "os_version": ua.os.version_string,
-        "device": ua.device.family,
         "is_mobile": ua.is_mobile,
         "is_tablet": ua.is_tablet,
         "is_pc": ua.is_pc,
-        "is_bot": ua.is_bot,
     }
-    await db["visits"].insert_one(visit_log)
-
+    try:
+        await get_db()["visits"].insert_one(visit_log)
+    except PyMongoError:
+        logging.warning("Visit write failed, continuing redirect")
     return RedirectResponse(url=url)
 
-# Custom 404 response with static HTML
+
 def custom_404():
-    file_path = os.path.join("static", "404.html")
-    if os.path.exists(file_path):
-        with open(file_path, "r") as f:
-            return HTMLResponse(content=f.read(), status_code=404)
+    file_path = STATIC / "404.html"
+    if file_path.exists():
+        return HTMLResponse(content=file_path.read_text(encoding="utf-8"), status_code=404)
     return HTMLResponse(content="<h1>404 Not Found</h1>", status_code=404)

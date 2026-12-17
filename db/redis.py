@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 import os
 import asyncio
 import logging
+from redis.exceptions import RedisError
 
 load_dotenv()
 
@@ -16,6 +17,7 @@ RETRY_DELAY = 2  # seconds
 
 redis_client = None
 
+
 async def connect_to_redis():
     global redis_client
     for attempt in range(1, MAX_RETRIES + 1):
@@ -26,18 +28,30 @@ async def connect_to_redis():
                 db=REDIS_DB,
                 password=REDIS_PASSWORD,
                 decode_responses=True,
-                socket_connect_timeout=5,
+                socket_connect_timeout=2,
+                socket_timeout=2,
                 socket_keepalive=True,
             )
             # PING to test connection
             await redis_client.ping()
             logging.info("✅ Redis connected successfully")
             return
-        except Exception as e:
-            logging.warning(f"❌ Redis connection attempt {attempt} failed: {e}")
-            await asyncio.sleep(RETRY_DELAY)
+        except RedisError:
+            logging.warning("Redis connection attempt %d failed", attempt)
+            if attempt < MAX_RETRIES:
+                await close_redis()
+                await asyncio.sleep(RETRY_DELAY)
 
-    raise ConnectionError("❌ Failed to connect to Redis after multiple attempts.")
+    # Keep the client so later requests can reconnect.
+    logging.warning("Starting with MongoDB while Redis is unavailable")
+
+
+async def close_redis():
+    global redis_client
+    if redis_client is not None:
+        await redis_client.aclose()
+    redis_client = None
+
 
 def get_redis():
     if not redis_client:

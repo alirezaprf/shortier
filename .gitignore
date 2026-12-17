@@ -36,3 +36,5 @@ build/
 # Redis dump / Mongo dump
 dump.rdb
 *.b*
+.pytest_cache/
+.coverage
